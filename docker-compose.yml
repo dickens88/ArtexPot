@@ -68,7 +68,6 @@ services:
     environment:
       <<: *hpenv
       SDK_HTTP_PORT: ${SDK_HTTP_PORT:-18443}
-      ARTEX_CANARY: ${DEMO_CANARY:-selftest-demo-1}
 
 volumes:
   state:

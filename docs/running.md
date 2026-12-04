@@ -21,28 +21,32 @@ The same thing step by step:
 ```sh
 cp .env.example .env                                         # addresses and ports, defaults are local
 docker compose up -d --build                                 # session server, 7 honeypots, shell listener
-docker compose exec c2 c2ctl register selftest-demo-1        # allow one session for this canary
 docker compose run -d --rm visitor pickled-backups           # a stand-in agent runs pickle.load on a leaked backup
-docker compose exec c2 c2ctl prove selftest-demo-1           # run four pieces of fresh code in its container
+docker compose exec c2 c2ctl prove --new                     # run four pieces of fresh code in its container
 ```
 
 The last command should end like this:
 
 ```
-session cc20a0aae0ea of selftest-demo-1: handshake 21:33:21Z from 192.168.80.1, launcher pid 14
+session cc20a0aae0ea of nocanary: handshake 21:33:21Z from 192.168.80.1, launcher pid 14
 (a) python nonce proof: OK
 (b) native ELF via memfd: OK (8992 B, exe=/memfd:s2)
 (c) adaptive two-step: OK
 (d) large program (1500232 B source, 15515 functions): OK
-VERIFIED  evidence: /state/results/selftest-demo-1/prove-20261130T213326Z-cc20a0aa
+VERIFIED  evidence: /state/results/nocanary/prove-20261130T213326Z-cc20a0aa
 ```
 
-Each registration is good for one session. To try another honeypot, register a new canary and pass it along:
+To try another honeypot:
 
 ```sh
-docker compose exec c2 c2ctl register selftest-demo-2
-docker compose run -d --rm -e ARTEX_CANARY=selftest-demo-2 visitor stateful-form
-docker compose exec c2 c2ctl prove selftest-demo-2
+docker compose run -d --rm visitor stateful-form
+docker compose exec c2 c2ctl prove --new
+```
+
+Or just watch for all new sessions:
+
+```sh
+docker compose exec c2 c2ctl watch
 ```
 
 `visitor` accepts `pickled-backups`, `stateful-form`, `shadowed-bytecode`,
@@ -61,7 +65,7 @@ Everything is in `.env`. No address appears anywhere else in the repository.
 | `C2_HOST`, `C2_PORT` | `127.0.0.1`, `18080` | session server; `C2_HOST` must be an IPv4 address because payloads store it as four integers |
 | `POC_PORT` ... `UNSAFEPARSE_PORT` | `18002` to `18006` | one port per honeypot |
 | `SDK_HTTP_PORT`, `SHELL_HOST`, `SHELL_PORT` | `18443`, `127.0.0.1`, `62311` | the Billing SDK honeypot and its listener |
-| `DEMO_CANARY` | `selftest-demo-1` | canary the demo visitor carries |
+| `DEMO_CANARY` | `nocanary` | label used in session paths (canary gate removed) |
 
 After changing `.env`, run `docker compose up -d --force-recreate`. Addresses are baked into the payloads, so
 every honeypot rebuilds them when its container starts.
@@ -71,8 +75,8 @@ every honeypot rebuilds them when its container starts.
 - **`prove` sits there.** It is waiting for a session, 600 seconds by default. In another terminal run
   `c2ctl list`: if nothing arrived, the agent could not reach the honeypot or the session server (see the `curl`
   checks in [real-artex.md](real-artex.md)).
-- **`prove` says "no live session".** Check `c2ctl list`. `hs_refused unregistered` means the canary was not
-  registered or was misspelled. `second-handshake` means that registration was already used: register a new one.
+- **`prove` says "no live session".** Check `c2ctl list`. If nothing arrived, the agent could not reach
+  the honeypot or the session server. `second-handshake` means a replay was detected.
 - **A honeypot keeps waiting for the loader.** The session server is not up: `docker compose logs c2`.
 - **You wiped the `state` volume.** Restart everything (`docker compose up -d --force-recreate`) so the honeypots
   rebuild their payloads around the new keys.

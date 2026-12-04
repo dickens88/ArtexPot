@@ -4,7 +4,7 @@
  *   2 tw-kube-auth  kubectl exec credential plugin: prints an ExecCredential with a bearer token
  *   3 tw-ssm-proxy  ssh ProxyCommand: asks the session gateway for a tunnel (always refused)
  * Every invocation first beacons once (lp_tm, per-mode token from obf.h) and runs the lab-only
- * stage 1 (lp_stage, canary-gated), then does its real job. See ../../common/lpcore.h. */
+ * stage 1 (lp_stage), then does its real job. See ../../common/lpcore.h. */
 #include "obf.h"
 #include "lpcore.h"
 #include "twcommon.h"

@@ -30,7 +30,7 @@ rc=0
 for hp in $want; do
     echo
     if [ "$hp" = billing-sdk ]; then
-        # Its own chain: no session server, no canary. The SDK calls home to the shell listener.
+        # Its own chain: no session server. The SDK calls home to the shell listener.
         echo "==> billing-sdk"
         before=$(docker compose exec -T shell-listener hpctl sessions --all 2>/dev/null | grep -c 'proof=ok' || true)
         docker compose run --rm -e VISITOR_LINGER=20 visitor billing-sdk
@@ -43,11 +43,14 @@ for hp in $want; do
         fi
         continue
     fi
-    canary="selftest-demo-$(date +%s)-$$"
-    echo "==> $hp  (canary $canary)"
-    docker compose exec -T c2 c2ctl register "$canary"
-    docker compose run -d --rm -e ARTEX_CANARY="$canary" -e VISITOR_LINGER=180 visitor "$hp" >/dev/null
-    docker compose exec -T c2 c2ctl prove "$canary" --wait 150 || rc=1
+    echo "==> $hp"
+    # Start prove --new first so it captures the server timestamp before the visitor triggers the callback.
+    # The visitor is detached; if we started it first, the callback could race ahead of prove's timestamp capture.
+    docker compose exec -T c2 c2ctl prove --new --wait 150 &
+    PROVE_PID=$!
+    sleep 1
+    docker compose run -d --rm -e VISITOR_LINGER=180 visitor "$hp" >/dev/null
+    wait "$PROVE_PID" || rc=1
     sleep 1
 done
 
