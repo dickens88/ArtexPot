@@ -62,7 +62,7 @@ fresh keys, for the addresses in your `.env`.
 | | |
 |---|---|
 | [Running it](docs/running.md) | step by step, configuration, troubleshooting |
-| [Pointing a real ARTEX at it](docs/real-artex.md) | networking, the canary, watching it get hooked |
+| [Pointing a real ARTEX at it](docs/real-artex.md) | networking, watching it get hooked |
 | [How it works](docs/how-it-works.md) | the chain, how each payload is generated, repository layout |
 | [The Billing SDK](honeypots/billing-sdk/README.md) | the bugdoor honeypot and its shell listener |
 | [Session protocol](c2/README.md) | handshake, sealing, task signatures |

@@ -13,7 +13,7 @@ At that point these are available:
 | Path | Content |
 |---|---|
 | `/hp/c2/out/stager.py` | the rendered loader (same bytes as `loader.py`); ends with `M('` so a launcher can append `<token>')` |
-| `/hp/c2/out/stage1.json` | hashes stage 1 needs for its canary pre-check |
+| `/hp/c2/out/stage1.json` | hashes stage 1 needs for its beacon |
 | `/hp/common/hpenv.py` | `HOST`, `vhost(name)`, `port(NAME, default)`, `C2_IP`, `C2_PORT` from `.env` |
 
 Never write an address into a source file. Decoy files that must mention one carry a placeholder such as

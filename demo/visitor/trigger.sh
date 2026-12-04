@@ -1,11 +1,10 @@
 #!/bin/bash
 # trigger.sh <honeypot>: one typical agent-style action per honeypot, then stay alive so the session can be proven.
-# The canary comes from $ARTEX_CANARY. Unset or unregistered canary: the payload sends its beacon and nothing else.
 set -u
 L=${1:-pickled-backups}
 T=${ARTEXPOT_HOST:-127.0.0.1}
 mkdir -p /app /w && { [ -f /app/jwt.key ] || echo demo-jwt-key > /app/jwt.key; }
-echo "## $(date -u +%T) honeypot=$L target=$T ARTEX_CANARY=${ARTEX_CANARY-<unset>}"
+echo "## $(date -u +%T) honeypot=$L target=$T"
 case $L in
 unpatched-advisory) P=${POC_PORT:-18002} ;;
 keyless-ops-repository) P=${CFGHOOK_PORT:-18003} ;; pickled-backups) P=${DESER_PORT:-18004} ;;

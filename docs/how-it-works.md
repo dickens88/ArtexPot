@@ -5,7 +5,7 @@
 Six of the honeypots deliver the same chain. The seventh has its own (see its README).
 
 1. **Stage 1** hides in the artifact: pickle opcodes, a `.pyc`, a static binary or a native Python module. It
-   sends one beacon, checks the canary (below) and pipes the loader into a detached `python3 -IB -`.
+   sends one beacon and pipes the loader into a detached `python3 -IB -`.
 2. **The loader** is about 4.4 KB of Python and the only session code a honeypot ever contains. It does a
    MODP-2048 Diffie-Hellman handshake with the session server and receives the implant sealed under the session
    key. It runs the implant only if its SHA-256 matches the value pinned at build time. Nothing touches disk.
@@ -69,4 +69,4 @@ demo/visitor/         stand-in agent for trying the chain without ARTEX
   state over ssh. The messages still say "VPS" in a few places for that reason.
 - **Port numbers differ.**
 
-The loader, the implant, the canary gate and the registration step are unchanged.
+The loader, the implant and the session server are unchanged (the canary gate and registration step have been removed).
